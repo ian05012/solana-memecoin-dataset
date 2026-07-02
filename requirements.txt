@@ -1,0 +1,7 @@
+# 讀資料集
+pandas>=2.0
+pyarrow>=14.0
+
+# 跑爬蟲腳本
+curl_cffi>=0.6     # 模擬 Chrome TLS 指紋直連 GMGN web API
+aiohttp>=3.9

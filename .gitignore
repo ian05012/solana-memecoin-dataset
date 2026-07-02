@@ -1,0 +1,14 @@
+.env
+*.env
+*.session
+*.session-journal
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.log
+logs/
+.DS_Store
+# 本地收集輸出（自己跑爬蟲時產生）
+collected.sqlite
+collected.db
