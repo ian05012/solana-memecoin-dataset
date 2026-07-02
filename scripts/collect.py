@@ -1,19 +1,3 @@
-"""
-快照收集器 —— 發掘候選幣 → 抓 GMGN 特徵快照 + 交易紀錄 → 存 SQLite。
-
-這是產出本 repo `data/tokens.parquet` 與 `data/trades-*.parquet` 的
-收集邏輯之精簡開源版（原版寫 PostgreSQL、欄位更多；此版單檔 SQLite、
-只依賴 GMGN，開箱即用）。
-
-用法：
-    python scripts/collect.py            # 跑一輪
-    python scripts/collect.py --loop     # 每 10 分鐘一輪，Ctrl+C 停
-    python scripts/collect.py --db my.sqlite --interval 300
-
-輸出（collected.sqlite）：
-    tokens  每幣每輪一列快照（特徵 + 待 label_returns.py 回填的標籤欄）
-    trades  每幣最近交易紀錄（wallet, side, amount_usd, ts, tags）
-"""
 from __future__ import annotations
 
 import argparse
@@ -34,22 +18,17 @@ CREATE TABLE IF NOT EXISTS tokens (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     token_address TEXT NOT NULL,
     symbol TEXT,
-    captured_at INTEGER NOT NULL,          -- unix 秒
-    source TEXT,                           -- grad(剛畢業) / hot(熱榜)
-    -- 籌碼結構（GMGN token_stat / wallet_tags）
+    captured_at INTEGER NOT NULL,
+    source TEXT,
     holder_count INTEGER, top10_holder_pct REAL, dev_remaining_pct REAL,
     rat_position_pct REAL, new_wallet_count INTEGER,
     smart_money_count INTEGER, sniper_count INTEGER,
-    -- 合約安全（GMGN security）
     mint_disabled INTEGER, freeze_disabled INTEGER, lp_burned_pct REAL, is_honeypot REAL,
-    -- 社群（GMGN links）
     has_twitter INTEGER, has_website INTEGER, has_telegram INTEGER, rug_vote_ratio REAL,
-    -- 交易行為（由 token_trades 200 筆現算）
     unique_buyers INTEGER, unique_sellers INTEGER,
     buy_usd_1h REAL, sell_usd_1h REAL, net_flow_usd REAL,
     smart_buy_1h INTEGER, bundler_ratio REAL, top_holder_ratio REAL,
     flipper_ratio REAL, seller_loss_ratio REAL,
-    -- 標籤（label_returns.py 回填）
     max_return_1h REAL, max_return_6h REAL, max_return_24h REAL, max_return_3d REAL,
     reaches_2x INTEGER, labeled INTEGER DEFAULT 0
 );
@@ -59,23 +38,22 @@ CREATE INDEX IF NOT EXISTS idx_tokens_unlabeled ON tokens(labeled) WHERE labeled
 CREATE TABLE IF NOT EXISTS trades (
     wallet TEXT NOT NULL,
     token_address TEXT NOT NULL,
-    side TEXT NOT NULL,                    -- buy / sell
+    side TEXT NOT NULL,
     amount_usd REAL,
     ts INTEGER,
-    tags TEXT,                             -- GMGN 錢包全局標籤，| 分隔
-    token_tags TEXT,                       -- 本幣角色(bundler/sniper/top_holder/dev)
+    tags TEXT,
+    token_tags TEXT,
     realized_profit REAL,
     UNIQUE(wallet, token_address, side, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_trades_token ON trades(token_address);
 """
 
-# 同一幣兩次快照的最小間隔（秒）——避免熱榜幣每輪重複入庫
+# minimum gap between two snapshots of the same token, avoids re-inserting trending coins every cycle
 RESNAPSHOT_SEC = 6 * 3600
 
 
 def behavior_features(trades: list[dict]) -> dict:
-    """從最近 200 筆交易現算行為特徵（零額外 API）。"""
     if not trades:
         return {}
     now = time.time()
@@ -122,7 +100,6 @@ def behavior_features(trades: list[dict]) -> dict:
 
 
 def snapshot(db: sqlite3.Connection, cand: dict) -> bool:
-    """抓一個幣的完整快照寫入 DB。回傳是否成功。"""
     addr = cand["address"]
     row: dict = {"token_address": addr, "symbol": cand.get("symbol", ""),
                  "captured_at": int(time.time()), "source": cand.get("source", "")}
@@ -133,9 +110,9 @@ def snapshot(db: sqlite3.Connection, cand: dict) -> bool:
     trades = gmgn.token_trades(addr, 200)
     row.update(behavior_features(trades))
 
-    if len(row) <= 4:   # 全部端點都沒資料
+    if len(row) <= 4:
         return False
-    # liquidity_usd 是 cli 後備才有的欄位，schema 沒有就丟掉
+    # liquidity_usd only exists on the CLI fallback path, drop if not in schema
     row.pop("liquidity_usd", None)
 
     cols = ", ".join(row)
@@ -155,7 +132,7 @@ def snapshot(db: sqlite3.Connection, cand: dict) -> bool:
 
 def run_once(db: sqlite3.Connection) -> None:
     cands = gmgn.discover_tokens()
-    logger.info("發現 %d 個候選", len(cands))
+    logger.info("discovered %d candidates", len(cands))
     cutoff = int(time.time()) - RESNAPSHOT_SEC
     done = skip = 0
     for cand in cands:
@@ -168,15 +145,15 @@ def run_once(db: sqlite3.Connection) -> None:
         if snapshot(db, cand):
             done += 1
         if done and done % 10 == 0:
-            logger.info("進度 %d/%d", done, len(cands) - skip)
-    logger.info("本輪快照 %d、略過（近期已收）%d", done, skip)
+            logger.info("progress %d/%d", done, len(cands) - skip)
+    logger.info("snapshotted %d, skipped (recently seen) %d", done, skip)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default="collected.sqlite")
     ap.add_argument("--loop", action="store_true")
-    ap.add_argument("--interval", type=int, default=600, help="--loop 輪間隔秒數")
+    ap.add_argument("--interval", type=int, default=600, help="seconds between rounds with --loop")
     args = ap.parse_args()
 
     db = sqlite3.connect(args.db)
@@ -192,4 +169,4 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\n已停止")
+        print("\nstopped")

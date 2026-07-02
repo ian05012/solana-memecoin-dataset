@@ -1,23 +1,3 @@
-"""
-GMGN.ai 統一客戶端 —— 本 repo 所有爬蟲的唯一資料來源。
-
-兩條路徑，自動擇一：
-  1. Web API（預設）：curl_cffi 模擬 Chrome TLS 指紋直連 GMGN 內部 API。
-     住宅 IP 通常暢通；資料中心 IP（AWS/GCP 等）可能被 Cloudflare 擋。
-  2. gmgn-cli（後備）：GMGN 官方 CLI，走 API Key，任何 IP 可用。
-     設定環境變數 GMGN_API_KEY 即自動啟用後備。
-
-涵蓋端點：
-  discover_tokens()   剛畢業新幣 + 熱榜（發掘候選）
-  token_stat()        持倉人數、top10 比例、dev 持倉、老鼠倉比例
-  wallet_tags()       smart money / sniper 錢包數
-  security()          mint/freeze 關閉、LP 燒毀、貔貅
-  links()             rug 社群投票 + twitter/website/telegram
-  token_trades()      最近 N 筆交易（含錢包標籤、盈虧）——建交易圖用
-  mcap_candles()      市值 K 線——標籤（事後漲幅）用
-
-限速：每請求間隔 1-2 秒；429 時退避 30 秒。請溫柔對待免費端點。
-"""
 from __future__ import annotations
 
 import json
@@ -56,7 +36,6 @@ def _common_params() -> dict:
 
 
 def _get(url: str, params: dict, referer: str) -> dict | None:
-    """GET 一個 GMGN web API 端點；成功回 data dict，失敗回 None。"""
     try:
         r = cf.get(url, params=params, headers={"Referer": referer},
                    impersonate=IMPERSONATE, timeout=15)
@@ -76,7 +55,6 @@ def _get(url: str, params: dict, referer: str) -> dict | None:
 
 
 def _cli(cmd: str, timeout: int = 30) -> dict:
-    """跑 gmgn-cli 子命令（--raw），回傳解析後 dict；失敗回 {}。"""
     if not HAS_CLI:
         return {}
     env = {**os.environ, "GMGN_API_KEY": GMGN_API_KEY}
@@ -90,10 +68,9 @@ def _cli(cmd: str, timeout: int = 30) -> dict:
         return {}
 
 
-# ── 發掘 ─────────────────────────────────────────────────────────────────────
+# -- discovery -----------------------------------------------------------
 
 def discover_graduated(max_age_sec: int = 1800) -> list[dict]:
-    """剛從 pump.fun 畢業（bonding curve completed）< max_age_sec 的幣。"""
     d = _cli("market trenches --chain sol --type completed --limit 80") if HAS_CLI else {}
     completed = d.get("completed") or []
     now = int(time.time())
@@ -112,7 +89,6 @@ _TRENDING_COMBOS = [
 
 
 def discover_trending() -> list[dict]:
-    """GMGN 熱榜多週期，涵蓋不同幣齡。"""
     seen: dict[str, dict] = {}
     for orderby, interval in _TRENDING_COMBOS:
         rank: list = []
@@ -134,7 +110,6 @@ def discover_trending() -> list[dict]:
 
 
 def discover_tokens(grad_ratio: float = 0.7) -> list[dict]:
-    """混合來源：剛畢業新幣（占比 grad_ratio）+ 熱榜。回傳 [{address, symbol, source}]。"""
     grad = discover_graduated()
     grad_addrs = {t["address"] for t in grad}
     hot = [t for t in discover_trending() if t["address"] not in grad_addrs]
@@ -143,10 +118,9 @@ def discover_tokens(grad_ratio: float = 0.7) -> list[dict]:
     return grad + hot
 
 
-# ── 單幣特徵 ─────────────────────────────────────────────────────────────────
+# -- per-token features ----------------------------------------------------
 
 def token_stat(addr: str) -> dict:
-    """持倉統計：holder_count、top10 比例、dev 持倉、老鼠倉比例、新錢包估計。"""
     d = _get(f"{BASE}/api/v1/token_stat/sol/{addr}", _common_params(),
              f"{BASE}/sol/token/{addr}")
     if d is None and HAS_CLI:
@@ -176,7 +150,6 @@ def token_stat(addr: str) -> dict:
 
 
 def wallet_tags(addr: str) -> dict:
-    """GMGN 標記的 smart money / sniper 錢包數。"""
     d = _get(f"{BASE}/api/v1/token_wallet_tags_stat/sol/{addr}", _common_params(),
              f"{BASE}/sol/token/{addr}")
     if d is None and HAS_CLI:
@@ -191,7 +164,6 @@ def wallet_tags(addr: str) -> dict:
 
 
 def security(addr: str) -> dict:
-    """合約安全：mint/freeze 關閉、LP 燒毀比例、貔貅旗標。"""
     d = _get(f"{BASE}/api/v1/mutil_window_token_security_launchpad/sol/{addr}",
              _common_params(), f"{BASE}/sol/token/{addr}")
     sec = (d or {}).get("security") or {}
@@ -208,7 +180,6 @@ def security(addr: str) -> dict:
 
 
 def links(addr: str) -> dict:
-    """社群連結 + rug 社群投票（同一端點白撿）。"""
     d = _get(f"{BASE}/api/v1/mutil_window_token_link_rug_vote/sol/{addr}",
              _common_params(), f"{BASE}/sol/token/{addr}")
     if not d:
@@ -222,19 +193,13 @@ def links(addr: str) -> dict:
     }
 
 
-# ── 交易紀錄（建交易圖 / 行為特徵）───────────────────────────────────────────
+# -- trades (graph construction / behavior features) -----------------------
 
-# GMGN 錢包全局標籤 → 角色
 SMART_TAGS = {"smart_degen", "smart_money", "pump_smart", "renowned", "bluechip_owner"}
 BUNDLER_TOKEN_TAGS = {"bundler", "sniper"}
 
 
 def token_trades(addr: str, limit: int = 200) -> list[dict]:
-    """
-    最近 N 筆交易（由新到舊）。每筆：
-      wallet, side(buy/sell), amount_usd, ts, tags(全局), token_tags(本幣角色),
-      realized_profit, balance
-    """
     params = {**_common_params(), "limit": str(limit), "maker": ""}
     d = _get(f"{BASE}/vas/api/v1/token_trades/sol/{addr}", params,
              f"{BASE}/sol/token/{addr}")
@@ -256,7 +221,8 @@ def token_trades(addr: str, limit: int = 200) -> list[dict]:
         })
     if out:
         return out
-    # gmgn-cli 後備：token traders 逐錢包聚合，合成 buy/sell 各一筆（時序為近似值）
+    # CLI fallback aggregates per-wallet totals instead of a trade log, so we
+    # synthesize one buy + one sell row per wallet (timestamps are approximate)
     if HAS_CLI:
         d = _cli(f"token traders --chain sol --address {addr}")
         for tr in (d.get("list") or [])[:limit]:
@@ -279,14 +245,10 @@ def token_trades(addr: str, limit: int = 200) -> list[dict]:
     return out
 
 
-# ── K 線（標籤用）────────────────────────────────────────────────────────────
+# -- candles (labeling) -----------------------------------------------------
 
 def mcap_candles(addr: str, before_ts: int, resolution: str = "5m",
                  limit: int = 1000) -> list[list]:
-    """
-    市值 K 線，回傳升冪 [[ts_sec, open, high, low, close, volume], ...]。
-    resolution: 1m / 5m / 15m / 1h。
-    """
     params = {**_common_params(), "resolution": resolution, "limit": str(limit),
               "before_timestamp": str(before_ts), "pool_type": "tpool"}
     d = _get(f"{BASE}/api/v1/token_mcap_candles/sol/{addr}", params,
