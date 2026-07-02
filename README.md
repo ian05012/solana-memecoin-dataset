@@ -1,4 +1,4 @@
-# Solana Memecoin Dataset
+## Solana Memecoin Dataset
 
 A labeled snapshot dataset of early-stage Solana memecoins, plus the GMGN
 collection scripts used to build it.
@@ -142,10 +142,6 @@ else in the dataset comes from GMGN).
    extrapolate with caution.
 4. `tg_mention_count` is sparse (~5% coverage); DexScreener boost columns
    only have values from 2026-06-10 onward.
-5. Takeaway from the original project, for reference: the on-chain-feature
-   AUC ceiling was around 0.745; fat-tail outcomes (10x+) are driven by
-   off-chain narrative, not predictable from on-chain features alone. See
-   the original research notes for details.
 
 ## Collection scripts (`scripts/`, GMGN.ai only)
 
