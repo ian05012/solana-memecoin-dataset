@@ -140,8 +140,7 @@ else in the dataset comes from GMGN).
    (single-candle high/low > 50x) have been removed and re-labeled.
 3. **Time range is only 20 days** (June 2026), a single market regime —
    extrapolate with caution.
-4. `tg_mention_count` is sparse (~5% coverage); DexScreener boost columns
-   only have values from 2026-06-10 onward.
+4. `tg_mention_count` is shit, I'll remove it later.
 
 ## Collection scripts (`scripts/`, GMGN.ai only)
 
